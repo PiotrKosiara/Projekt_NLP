@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -14,9 +15,8 @@ from ..agents.local_client import LocalOpenAIClient
 from ..agents.local_runtime import LocalModelRuntime, MODEL_ALIAS, MODEL_ALIAS_32B, SERVER_URL
 from ..agents.policy import LocalLLMPolicy, SafeLocalPolicy, probe_local_model
 from ..game.engine import GameEngine
-from ..nlp.corpus import all_corpus_rows, corpus_statistics, export_corpus_csv, game_outcome_statistics
-from ..nlp.intents import evaluate_grouped, export_annotations, read_annotations
-from ..nlp.language_model import evaluate_bigram_model
+from ..nlp.alignment import analyze_lexical_alignment, export_alignment_pairs_csv
+from ..nlp.corpus import rows_from_run
 from ..persistence.replays import PROJECT_ROOT, ReplayStore
 from .board_view import BoardView, PlayerTable
 
@@ -629,119 +629,211 @@ class AnalysisPanel(ttk.Frame):
         super().__init__(master, padding=12)
         self.store = store
         self.run_count_var = tk.StringVar(value="")
+        self.run_var = tk.StringVar(value="")
+        self.path_by_label: dict[str, Path] = {}
+        self.last_result: dict[str, Any] | None = None
+        self.last_run_path: Path | None = None
+
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(0, 8))
-        ttk.Button(bar, text="Odśwież przebiegi", command=self.refresh).pack(side="left")
-        ttk.Button(bar, text="Eksportuj korpus CSV", command=self.export_corpus).pack(side="left", padx=6)
-        ttk.Button(bar, text="Utwórz szablon adnotacji", command=self.export_annotation_template).pack(side="left")
-        ttk.Button(bar, text="Oblicz wyniki NLP", command=self.calculate).pack(side="left", padx=6)
+        ttk.Label(bar, text="Powtórka:").pack(side="left")
+        self.run_combo = ttk.Combobox(bar, textvariable=self.run_var, state="readonly", width=48)
+        self.run_combo.pack(side="left", padx=(6, 10))
+        self.run_combo.bind("<<ComboboxSelected>>", self._selection_changed)
+        ttk.Button(bar, text="Odśwież", command=self.refresh).pack(side="left")
+        self.calculate_button = ttk.Button(bar, text="Oblicz dopasowanie", command=self.calculate)
+        self.calculate_button.pack(side="left", padx=6)
+        self.export_button = ttk.Button(bar, text="Eksportuj pary CSV", command=self.export_pairs, state="disabled")
+        self.export_button.pack(side="left")
         ttk.Label(bar, textvariable=self.run_count_var).pack(side="right")
         info = (
-            "Analizy działają lokalnie na zapisanych powtórkach. Klasyfikator regułowy i TF-IDF + Naive Bayes "
-            "są porównywane dopiero po ręcznym uzupełnieniu etykiet w pliku adnotacji. Podział danych odbywa się "
-            "według całych przebiegów, aby uniknąć mieszania wiadomości z tej samej gry między treningiem i testem."
+            "Analiza działa lokalnie i nie uruchamia modelu. Wybierz przebieg w trybie języka naturalnego. "
+            "Aplikacja łączy bezpośrednie pary A→B i późniejszej odpowiedzi B→A, oblicza podobieństwo TF-IDF "
+            "dla tekstu pełnego i po pominięciu nazw pól oraz kwot, a następnie porównuje wynik z losowym "
+            "przetasowaniem odpowiedzi w obrębie tego samego agenta. Wynik jednej symulacji ma charakter eksploracyjny."
         )
         ttk.Label(self, text=info, wraplength=1100, justify="left").pack(fill="x", pady=(0, 8))
         self.output = tk.Text(self, wrap="word", font=("Consolas", 10), background="#fbfcfa", relief="flat", padx=10, pady=8)
         self.output.pack(fill="both", expand=True)
         self.refresh()
 
-    def _rows(self) -> list[dict[str, Any]]:
-        return all_corpus_rows(self.store.list_runs())
-
     def refresh(self) -> None:
-        self.run_count_var.set(f"Zapisane przebiegi: {len(self.store.list_runs())}")
-        if not self.store.list_runs():
+        previous = self.run_var.get()
+        paths = self.store.list_runs()
+        self.path_by_label = {path.stem: path for path in paths}
+        labels = list(self.path_by_label)
+        self.run_combo.configure(values=labels, state="readonly" if labels else "disabled")
+        self.run_count_var.set(f"Zapisane przebiegi: {len(paths)}")
+        self.calculate_button.configure(state="normal" if labels else "disabled")
+        self.last_result = None
+        self.last_run_path = None
+        self.export_button.configure(state="disabled")
+        if not labels:
+            self.run_var.set("")
             self._show("Nie ma jeszcze zapisanych przebiegów. Każda symulacja zapisuje powtórkę automatycznie.")
-
-    def export_corpus(self) -> None:
-        rows = self._rows()
-        REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-        path = REPORTS_DIR / "messages_corpus.csv"
-        export_corpus_csv(path, rows)
-        self._show(f"Zapisano {len(rows)} wiadomości do:\n{path}")
-
-    def export_annotation_template(self) -> None:
-        path = REPORTS_DIR / "messages_for_annotation.csv"
-        if path.exists():
-            messagebox.showinfo("Adnotacje już istnieją", f"Nie nadpisałem pliku, aby zachować Twoje etykiety:\n{path}")
             return
-        rows = self._rows()
-        REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-        export_annotations(path, rows)
-        self._show(
-            f"Utworzono plik do ręcznego oznaczania {len(rows)} wiadomości:\n{path}\n\n"
-            "W kolumnie gold_intent wpisz jedną etykietę: offer, request, inform, question, accept, reject albo other."
-        )
+        self.run_var.set(previous if previous in self.path_by_label else labels[0])
+        self._selection_changed()
+
+    def _selection_changed(self, _event=None) -> None:
+        self.last_result = None
+        self.last_run_path = None
+        self.export_button.configure(state="disabled")
+        label = self.run_var.get()
+        if label:
+            self._show(f"Wybrano przebieg {label}. Kliknij „Oblicz dopasowanie”, aby przeanalizować jego dialogi.")
 
     def calculate(self) -> None:
-        paths = self.store.list_runs()
-        rows = all_corpus_rows(paths)
-        stats = corpus_statistics(rows)
-        game_stats = game_outcome_statistics(paths)
-        annotation_path = REPORTS_DIR / "messages_for_annotation.csv"
-        annotation_rows = read_annotations(annotation_path)
-        labels = {row.get("message_id", ""): row.get("gold_intent", "").strip().lower() for row in annotation_rows}
-        examples = [dict(row, gold_intent=labels.get(row.get("message_id", ""), "")) for row in rows]
-        classification = evaluate_grouped(examples)
-        language_model = evaluate_bigram_model(rows)
-        report = {
-            "run_count": len(paths),
-            "message_count": len(rows),
-            "corpus_statistics": stats,
-            "game_outcomes": game_stats,
-            "classification": classification,
-            "bigram_language_model": language_model,
-            "note": "Akceptacja ofert zależy także od ceny, gotówki i posiadanych pól; wyniki warunkowe są opisowe.",
-        }
-        REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-        report_path = REPORTS_DIR / "research_report.json"
-        report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        path = self.path_by_label.get(self.run_var.get())
+        if path is None:
+            self._show("Najpierw wybierz zapisany przebieg.")
+            return
+        try:
+            payload = self.store.load(path)
+            rows = rows_from_run(path)
+            result = analyze_lexical_alignment(rows)
+        except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
+            self._show(f"Nie udało się odczytać powtórki:\n{exc}")
+            return
+
+        self.last_result = result
+        self.last_run_path = path
+        summary = result.get("summary")
+        if summary:
+            REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+            safe_run_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", path.stem)
+            report_path = REPORTS_DIR / f"lexical_alignment_{safe_run_id}.json"
+            report = {
+                "research_question": "Czy odpowiedzi wykazują leksykalne dopasowanie do wiadomości, na które odpowiadają?",
+                "replay_metadata": payload.get("metadata", {}),
+                **result,
+            }
+            report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+            self.export_button.configure(state="normal")
+        else:
+            report_path = None
+        self._show(self._format_result(result, payload.get("metadata", {}), report_path))
+
+    def _format_result(self, result: dict[str, Any], metadata: dict[str, Any], report_path: Path | None) -> str:
         lines = [
-            f"PRZEBIEGI: {len(paths)}",
-            f"WIADOMOŚCI: {stats['messages']} · TOKENY: {stats['tokens']} · UNIKALNE TOKENY: {stats['unique_tokens']}",
-            f"OFERTY ROZSTRZYGNIĘTE: {stats['offers_resolved']} · PRZYJĘTE: {stats['accepted_offers']} · "
-            f"P(przyjęcie | oferta rozstrzygnięta) = {stats['acceptance_rate']:.3f}",
-            f"P(przyjęcie | jawna kwota) = {stats['p_accept_given_explicit_amount']:.3f} "
-            f"(n={stats['explicit_amount_offers']})",
-            f"P(przyjęcie | bez jawnej kwoty) = {stats['p_accept_given_no_explicit_amount']:.3f} "
-            f"(n={stats['offers_without_explicit_amount']})",
-            f"Różnica częstości akceptacji: {stats['acceptance_rate_difference_explicit_amount']:+.3f}",
-            f"Wiadomo\u015bci ofertowe jawnie wymieniaj\u0105: pole={stats['offer_property_mention_rate']:.3f}, "
-            f"kwot\u0119={stats['offer_price_mention_rate']:.3f}, oba warunki={stats['offer_terms_mention_rate']:.3f} "
-            f"(n={stats['offers_with_text']})",
+            "ANALIZA DOPASOWANIA LEKSYKALNEGO",
+            f"Przebieg: {metadata.get('run_id', self.run_var.get())}",
+            f"Model: {metadata.get('model_name', 'niezapisany')} · tryb: {metadata.get('communication_mode', 'nieznany')}",
             "",
-            "SKUTECZNOŚĆ WG TRYBU KOMUNIKACJI:",
         ]
-        for mode, value in stats["by_mode"].items():
-            lines.append(f"  {mode}: wiadomości={value['messages']}, przyjęte oferty={value['accepted_offers']}/{value['offers']}, rate={value['acceptance_rate']:.3f}")
-        lines.extend(["", "WYNIKI GIER WG TRYBU (drugorzędne):"])
-        for mode, value in game_stats["by_mode"].items():
-            lines.append(
-                f"  {mode}: przebiegi={value['runs']}, transakcje/100 tur={value['accepted_offers_per_100_turns']:.2f}, "
-                f"średnio żywych={value['mean_survivors']:.2f}, średnia wartość majątku=${value['mean_net_worth']:.1f}"
+        if "error" in result:
+            lines.append(result["error"])
+            if result.get("natural_message_count") is not None:
+                lines.append(f"Wiadomości naturalne bez fallbacku: {result['natural_message_count']}")
+            lines.extend([
+                "",
+                "Potrzebny jest przebieg z wiadomościami w języku naturalnym i co najmniej jedną bezpośrednią parą A→B, B→A.",
+            ])
+            return "\n".join(lines)
+
+        summary = result["summary"]
+        lines.extend([
+            f"Wiadomości naturalne bez fallbacku: {summary['natural_message_count']}",
+            f"Jednoznaczne pary wiadomość–odpowiedź: {summary['pair_count']}",
+            f"Pary włączone do porównania losowego: {summary['shuffle_eligible_pair_count']} "
+            f"({summary['shuffle_eligible_responder_count']} agentów z co najmniej dwiema parami)",
+        ])
+
+        def metric_section(title: str, values: dict[str, Any]) -> None:
+            lines.extend([
+                "",
+                title,
+                f"  Mediana rzeczywista, wszystkie pary: {self._fmt(values['actual_median_all_pairs'])}",
+                f"  Mediana rzeczywista, pary kwalifikujące się: {self._fmt(values['actual_median_eligible_pairs'])}",
+                f"  Mediana po przetasowaniu: {self._fmt(values['shuffled_median'])}",
+                f"  Różnica rzeczywista − losowa: {self._fmt(values['difference'], signed=True)}",
+            ])
+
+        metric_section("TEKST PEŁNY", summary["full_text"])
+        metric_section("PO POMINIĘCIU NAZW NIERUCHOMOŚCI I KWOT", summary["masked_game_terms"])
+        lines.extend([
+            "",
+            f"Punkt odniesienia: {summary['permutation_count']} powtórzeń losowego przetasowania; "
+            f"ziarno = {summary['permutation_seed']}.",
+        ])
+        if summary["permutation_count"]:
+            delta = summary["masked_game_terms"]["difference"]
+            if delta is not None and delta > 0:
+                lines.append("W tym przebiegu mediana rzeczywista była wyższa także po pominięciu nazw pól i kwot.")
+            elif delta is not None:
+                lines.append("W tym przebiegu mediana po pominięciu nazw pól i kwot nie przewyższyła punktu odniesienia.")
+        else:
+            lines.append("Za mało par u poszczególnych agentów do losowego przetasowania; wynik można opisać tylko dla rzeczywistych par.")
+
+        lines.extend(["", "WYNIKI WEDŁUG AGENTA ODPOWIADAJĄCEGO:"])
+        for agent in result["agents"]:
+            line = (
+                f"  {agent['responder_id']}: n={agent['pair_count']}, "
+                f"rzeczywiste pełne/maskowane={self._fmt(agent['actual_median_full'])}/"
+                f"{self._fmt(agent['actual_median_masked'])}"
             )
-        lines.extend(["", "NAJCZĘSTSZE BIGRAMY:"])
-        lines.extend(f"  {bigram}: {count}" for bigram, count in stats["bigrams"][:12])
-        lines.extend(["", "KANDYDACI NA KOLOKACJE wg PMI:"])
-        lines.extend(f"  {item['bigram']}: PMI={item['pmi']:.2f}, n={item['count']}" for item in stats["collocations_pmi"][:12])
-        lines.extend(["", "KLASYFIKACJA INTENCJI:"])
-        if "error" in classification:
-            lines.append(classification["error"])
-        else:
-            lines.append(f"Zbiór testowy: {classification['test_runs']}")
-            for name in ("regex", "tfidf_naive_bayes"):
-                value = classification[name]
-                lines.append(f"{name}: accuracy={value['accuracy']:.3f}, macro-F1={value['macro_f1']:.3f}, n={value['count']}")
-        lines.extend(["", "MODEL JĘZYKA BIGRAMOWY:"])
-        if "error" in language_model:
-            lines.append(language_model["error"])
-        else:
-            lines.append(f"Wygładzanie: {language_model['smoothing']} · słownik: {language_model['vocabulary_size']}")
-            for mode, value in language_model["perplexity_by_mode"].items():
-                lines.append(f"  {mode}: perplexity={value['perplexity']:.2f} · n={value['messages']}")
-        lines.extend(["", f"Raport zapisany lokalnie: {report_path}"])
-        self._show("\n".join(lines))
+            if agent["shuffle_eligible"]:
+                line += (
+                    f", losowe pełne/maskowane={self._fmt(agent['shuffled_median_full'])}/"
+                    f"{self._fmt(agent['shuffled_median_masked'])}"
+                )
+            else:
+                line += ", za mało par do przetasowania"
+            lines.append(line)
+
+        self._append_examples(lines, "PRZYKŁADY O NISKIM DOPASOWANIU", result.get("examples_low", []))
+        self._append_examples(lines, "PRZYKŁADY O WYSOKIM DOPASOWANIU", result.get("examples_high", []))
+        lines.extend([
+            "",
+            "Interpretacja: podobieństwo słów nie dowodzi rozumienia znaczenia. Analiza jednej rozgrywki jest eksploracyjna; przetasowania nie zastępują niezależnych powtórzeń symulacji.",
+        ])
+        if report_path:
+            lines.append(f"Raport JSON: {report_path}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _fmt(value: Any, signed: bool = False) -> str:
+        if value is None:
+            return "n/d"
+        return f"{value:+.3f}" if signed else f"{value:.3f}"
+
+    @staticmethod
+    def _append_examples(lines: list[str], title: str, pairs: list[dict[str, Any]]) -> None:
+        lines.extend(["", title + ":"])
+        if not pairs:
+            lines.append("  Brak przykładów.")
+            return
+        for pair in pairs:
+            offer_context = ""
+            if pair.get("incoming_offer_id"):
+                offer_context = (
+                    f" · oferta: {pair.get('incoming_offer_status') or 'status nieznany'}"
+                    f" · {pair.get('incoming_offer_property') or pair.get('incoming_offer_id')}"
+                )
+                if pair.get("incoming_offer_price") not in (None, ""):
+                    offer_context += f" · ${pair['incoming_offer_price']}"
+            elif pair.get("reply_offer_id"):
+                offer_context = f" · odpowiedź zawiera ofertę: {pair.get('reply_offer_status') or 'status nieznany'}"
+            lines.append(
+                f"  {pair['sender_id']}→{pair['responder_id']} · tury {pair['incoming_turn']}→{pair['reply_turn']}"
+                f" · pełne={pair['similarity_full']:.3f} · maskowane={pair['similarity_masked']:.3f}{offer_context}"
+            )
+            lines.append(f"    Wejście: {AnalysisPanel._snippet(pair['incoming_text'])}")
+            lines.append(f"    Odpowiedź: {AnalysisPanel._snippet(pair['reply_text'])}")
+
+    @staticmethod
+    def _snippet(text: str, limit: int = 220) -> str:
+        normalized = " ".join(str(text).split())
+        return normalized if len(normalized) <= limit else normalized[: limit - 1] + "…"
+
+    def export_pairs(self) -> None:
+        if not self.last_result or not self.last_run_path:
+            return
+        REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        safe_run_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", self.last_run_path.stem)
+        path = REPORTS_DIR / f"lexical_alignment_pairs_{safe_run_id}.csv"
+        export_alignment_pairs_csv(path, self.last_result.get("pairs", []))
+        self._show(self.output.get("1.0", "end-1c") + f"\n\nPary CSV zapisano w:\n{path}")
 
     def _show(self, text: str) -> None:
         self.output.configure(state="normal")

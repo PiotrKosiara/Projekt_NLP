@@ -1,1 +1,1 @@
-"""Offline corpus analysis and classical NLP baselines."""
+"""Offline NLP analyses over replayed agent conversations."""
