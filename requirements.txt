@@ -1,0 +1,3 @@
+# Aplikacja używa wyłącznie biblioteki standardowej Pythona.
+# Tkinter jest składnikiem Pythona lub pakietem systemowym (np. python3-tk).
+# Nie są potrzebne żadne pakiety instalowane przez pip.
