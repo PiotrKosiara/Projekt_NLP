@@ -40,6 +40,11 @@ class ReplayStoreTests(unittest.TestCase):
         self.assertEqual(loaded["metadata"]["model_name"], "local-test")
         self.assertIn("saved_at", loaded)
 
+    def test_replay_records_the_parameters_used_for_the_run(self):
+        parameters = {"generation": {"temperature": 0.65, "max_tokens": 321}, "agent": {"recent_message_limit": 12}}
+        path = self.store.save(self.sample_state(), [], experiment_settings=parameters)
+        self.assertEqual(self.store.load(path)["metadata"]["experiment_settings"], parameters)
+
     def test_save_is_atomic_and_removes_temporary_file(self):
         path = self.store.save(self.sample_state(), [])
         self.assertTrue(path.exists())

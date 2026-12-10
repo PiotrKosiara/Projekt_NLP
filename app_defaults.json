@@ -1,0 +1,45 @@
+{
+  "communication_mode": "natural",
+  "max_rounds": 40,
+  "seed": 42,
+  "player_count": 4,
+  "endpoint": "http://127.0.0.1:11435/v1",
+  "model": "qwen3-14b",
+  "use_local_model": true,
+  "nlp": {
+    "permutations": 1000,
+    "example_count": 3
+  },
+  "generation": {
+    "temperature": 0.2,
+    "max_tokens": 240,
+    "timeout_seconds": 240
+  },
+  "runtime": {
+    "models": {
+      "qwen3-14b": {
+        "gpu_layers": 99,
+        "context_size": 4096
+      },
+      "qwen3-32b-q3": {
+        "gpu_layers": 36,
+        "context_size": 3072
+      }
+    },
+    "parallel": 1,
+    "threads": 0,
+    "reasoning": "off",
+    "startup_timeout_seconds": 240
+  },
+  "agent": {
+    "recent_message_limit": 8,
+    "message_max_chars": 400
+  },
+  "fallback": {
+    "buy_reserve_full_group": 130,
+    "buy_reserve_other": 90,
+    "offer_price_factor": 1.15,
+    "offer_cash_reserve": 80,
+    "build_cash_reserve": 100
+  }
+}

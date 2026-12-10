@@ -41,11 +41,8 @@ class BoardView(ttk.Frame):
                 self._draw_player(player, index)
         last_roll = state.get("last_roll")
         roll_text = "Rzut: " + (" + ".join(str(value) for value in last_roll) if last_roll else "—")
-        mode = {"none": "bez komunikacji", "structured": "protokół strukturalny", "natural": "język naturalny"}.get(
-            state.get("communication_mode", ""), state.get("communication_mode", "")
-        )
         alive = sum(1 for player in state.get("players", []) if player.get("active", True))
-        text = f"Runda {state.get('round', 1)} / {state.get('max_rounds', '?')}\n{roll_text}\nTryb: {mode}\nAktywni gracze: {alive}"
+        text = f"Runda {state.get('round', 1)} / {state.get('max_rounds', '?')}\n{roll_text}\nAktywni gracze: {alive}"
         if state.get("status") != "running":
             winner = state.get("winner_id") or "—"
             text += f"\nKoniec gry · zwycięzca: {winner}"

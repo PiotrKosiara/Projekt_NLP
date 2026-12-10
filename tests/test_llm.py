@@ -10,6 +10,7 @@ from monopoly_nlp.agents.policy import LocalLLMPolicy, SafeLocalPolicy, make_obs
 from monopoly_nlp.domain import Message, Offer
 from monopoly_nlp.game.engine import GameEngine
 from monopoly_nlp.persistence.replays import ReplayStore
+from monopoly_nlp.settings import load_settings
 from tests.helpers import make_state
 
 
@@ -106,13 +107,21 @@ class LocalClientTests(unittest.TestCase):
         request = self.server.requests[0]
         self.assertEqual(request["path"], "/v1/chat/completions")
         self.assertEqual(request["body"]["model"], "test-model")
-        self.assertEqual(request["body"]["temperature"], 0.2)
-        self.assertEqual(request["body"]["max_tokens"], 240)
+        self.assertEqual(request["body"]["temperature"], load_settings()["generation"]["temperature"])
+        self.assertEqual(request["body"]["max_tokens"], load_settings()["generation"]["max_tokens"])
         self.assertEqual(
             request["body"]["messages"],
             [{"role": "system", "content": "system"}, {"role": "user", "content": "user"}],
         )
         self.assertIn("application/json", request["headers"]["Content-Type"])
+
+    def test_sends_user_selected_generation_parameters(self):
+        client = LocalOpenAIClient(
+            self.endpoint, "test-model", timeout_seconds=2, temperature=0.65, max_tokens=321,
+        )
+        client.chat_json("system", "user")
+        self.assertEqual(self.server.requests[0]["body"]["temperature"], 0.65)
+        self.assertEqual(self.server.requests[0]["body"]["max_tokens"], 321)
 
     def test_accepts_multimodal_style_text_content_parts(self):
         self.server.response_body = (
@@ -174,8 +183,7 @@ class LocalClientTests(unittest.TestCase):
             "buy_property": False,
             "offer_responses": [],
             "message": {
-                "to": "A2", "act": "inform", "text": "Hello from local model",
-                "fields": {}, "offer": None,
+                "to": "A2", "text": "Hello from local model", "offer": None,
             },
         }
         self.server.response_body = json.dumps({
@@ -185,7 +193,6 @@ class LocalClientTests(unittest.TestCase):
             store = ReplayStore(Path(temp))
             engine = GameEngine(
                 policy=SafeLocalPolicy(LocalLLMPolicy(self.client())),
-                communication_mode="natural",
                 seed=17,
                 max_rounds=2,
                 player_count=2,
@@ -206,7 +213,6 @@ class LocalClientTests(unittest.TestCase):
             store = ReplayStore(Path(temp))
             engine = GameEngine(
                 policy=SafeLocalPolicy(LocalLLMPolicy(self.client())),
-                communication_mode="natural",
                 seed=17,
                 max_rounds=2,
                 player_count=2,
@@ -233,15 +239,8 @@ class LocalClientTests(unittest.TestCase):
         self.assertEqual(visible[0]["text"], "msg-4")
         self.assertEqual(visible[-1]["text"], "msg-11")
 
-    def test_structured_offer_observation_has_explicit_terms(self):
-        state = make_state(mode="structured")
-        offer = Offer("o1", "A2", "A1", "cedar", 75, 1, 4)
-        observation = make_observation(state, state.players[0], "go", [offer], [])
-        self.assertEqual(observation["incoming_offers"][0]["property"], "cedar")
-        self.assertEqual(observation["incoming_offers"][0]["price"], 75)
-
     def test_natural_offer_observation_leaves_terms_in_message_text(self):
-        state = make_state(mode="natural")
+        state = make_state()
         state.messages.append(Message(
             "m1", state.run_id, 1, 1, "A2", "A1", "Cedar for 75", "natural",
         ))

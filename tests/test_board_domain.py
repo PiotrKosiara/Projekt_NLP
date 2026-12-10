@@ -1,7 +1,7 @@
 import unittest
 
 from monopoly_nlp.board import BOARD, PROPERTY_IDS, SPACE_BY_ID, group_property_ids, rent_for
-from monopoly_nlp.domain import Message, Offer, Player, message_from_dict, offer_from_dict
+from monopoly_nlp.domain import Message, Offer, Player
 
 
 class BoardTests(unittest.TestCase):
@@ -43,20 +43,28 @@ class DomainSerializationTests(unittest.TestCase):
         player = Player("A1", "Ada", "#ffffff", properties={"lake", "cedar"})
         self.assertEqual(player.to_dict()["properties"], ["cedar", "lake"])
 
-    def test_message_round_trip_preserves_unicode_and_metadata(self):
+    def test_message_serialization_preserves_unicode_and_metadata(self):
         message = Message(
             "m1", "r1", 2, 5, "A1", "A2", "Oferuję Cedar Street za 75 zł.",
-            "natural", act_hint="offer", offer_id="o1",
+            "natural", offer_id="o1",
             generated_by_model=True, context={"sender_cash": 600},
         )
-        self.assertEqual(message_from_dict(message.to_dict()), message)
+        saved = message.to_dict()
+        self.assertEqual(saved["text"], "Oferuję Cedar Street za 75 zł.")
+        self.assertEqual(saved["offer_id"], "o1")
+        self.assertEqual(saved["context"], {"sender_cash": 600})
+        self.assertNotIn("act_hint", saved)
 
-    def test_offer_round_trip_preserves_status_and_turns(self):
+    def test_offer_serialization_preserves_status_and_turns(self):
         offer = Offer(
             "o1", "A1", "A2", "cedar", 75, 4, 8,
             status="accepted", message_id="m1", response_source="local_llm_one_shot",
         )
-        self.assertEqual(offer_from_dict(offer.to_dict()), offer)
+        saved = offer.to_dict()
+        self.assertEqual(saved["status"], "accepted")
+        self.assertEqual(saved["created_turn"], 4)
+        self.assertEqual(saved["expires_turn"], 8)
+        self.assertEqual(saved["response_source"], "local_llm_one_shot")
 
 
 if __name__ == "__main__":

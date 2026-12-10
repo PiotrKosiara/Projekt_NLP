@@ -24,7 +24,6 @@ class GameEngineTests(unittest.TestCase):
         self.store = ReplayStore(Path(self.temp.name))
         self.engine = GameEngine(
             policy=HeuristicPolicy(),
-            communication_mode="natural",
             seed=17,
             max_rounds=3,
             player_count=2,
@@ -37,7 +36,6 @@ class GameEngineTests(unittest.TestCase):
     def make_engine(self, **kwargs):
         values = {
             "policy": HeuristicPolicy(),
-            "communication_mode": "natural",
             "seed": 17,
             "max_rounds": 3,
             "player_count": 2,
@@ -46,9 +44,12 @@ class GameEngineTests(unittest.TestCase):
         values.update(kwargs)
         return GameEngine(**values)
 
-    def test_rejects_unknown_communication_mode(self):
-        with self.assertRaises(ValueError):
-            self.make_engine(communication_mode="broadcast")
+    def test_run_metadata_keeps_the_selected_experiment_settings(self):
+        selected = {"generation": {"temperature": 0.65}, "agent": {"recent_message_limit": 12}}
+        engine = self.make_engine(experiment_settings=selected)
+        selected["generation"]["temperature"] = 0.1
+        replay = self.store.load(self.store.path_for(engine.state.run_id))
+        self.assertEqual(replay["metadata"]["experiment_settings"]["generation"]["temperature"], 0.65)
 
     def test_rejects_too_few_or_too_many_players(self):
         for count in (1, 5):
@@ -245,7 +246,6 @@ class GameEngineTests(unittest.TestCase):
             seller,
             {
                 "to": buyer.player_id,
-                "act": "offer",
                 "text": "Cedar Street for 75.",
                 "offer": {"property_id": "cedar", "price": 75},
             },
@@ -265,7 +265,6 @@ class GameEngineTests(unittest.TestCase):
             seller,
             {
                 "to": buyer.player_id,
-                "act": "inform",
                 "text": "Hello.",
                 "offer": {"property_id": "cedar", "price": 0},
             },
@@ -279,36 +278,15 @@ class GameEngineTests(unittest.TestCase):
         sender = self.engine.state.players[0]
         for recipient in ("missing", sender.player_id):
             self.engine._send_message(
-                sender, {"to": recipient, "text": "Hello.", "act": "inform"}, "test", 1
+                sender, {"to": recipient, "text": "Hello."}, "test", 1
             )
         self.assertEqual(self.engine.state.messages, [])
 
-    def test_structured_message_sanitizes_delimiters(self):
-        self.engine.state.communication_mode = "structured"
-        sender, receiver = self.engine.state.players
-        self.engine._send_message(
-            sender,
-            {
-                "to": receiver.player_id,
-                "act": "inform",
-                "fields": {"note": "a|b=c\nnext"},
-            },
-            "test",
-            1,
-        )
-        self.assertEqual(self.engine.state.messages[0].text, "INFORM|TO=A2|NOTE=a b c next")
-
-    def test_none_mode_suppresses_requested_messages(self):
-        self.engine.state.communication_mode = "none"
-        sender, receiver = self.engine.state.players
-        self.engine._apply_decision(
-            sender,
-            "go",
-            Decision(message={"to": receiver.player_id, "text": "Hi", "act": "inform"}),
-            [],
-            1,
-        )
-        self.assertEqual(self.engine.state.messages, [])
+    def test_message_length_uses_configured_limit(self):
+        engine = self.make_engine(agent_settings={"message_max_chars": 5})
+        sender, receiver = engine.state.players
+        engine._send_message(sender, {"to": receiver.player_id, "text": "abcdefgh"}, "test", 1)
+        self.assertEqual(engine.state.messages[0].text, "abcde")
 
     def test_move_to_start_card_awards_bonus_when_moving(self):
         player = self.engine.state.players[0]

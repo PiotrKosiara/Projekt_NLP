@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 import uuid
+from copy import deepcopy
 from datetime import datetime
 from typing import Any
 
@@ -22,6 +23,7 @@ from ..board import (
 )
 from ..domain import GameState, Message, Offer, Player
 from ..persistence.replays import ReplayStore
+from ..settings import load_settings
 
 
 PLAYER_COLORS = ("#e76f51", "#457b9d", "#8a5fbf", "#2a9d8f")
@@ -45,17 +47,20 @@ COMMUNITY_CARDS = (
 class GameEngine:
     def __init__(
         self,
-        policy: TurnPolicy | None = None,
+        *,
+        seed: int,
+        max_rounds: int,
+        player_count: int,
         communication_mode: str = "natural",
-        seed: int = 1,
-        max_rounds: int = 80,
-        player_count: int = 4,
+        policy: TurnPolicy | None = None,
         store: ReplayStore | None = None,
         model_name: str = "heuristic",
         local_endpoint: str = "",
+        experiment_settings: dict[str, Any] | None = None,
+        agent_settings: dict[str, Any] | None = None,
     ):
-        if communication_mode not in {"none", "structured", "natural"}:
-            raise ValueError("Nieznany tryb komunikacji.")
+        if communication_mode not in {"natural", "none"}:
+            raise ValueError("Tryb komunikacji musi być natural albo none.")
         if player_count < 2 or player_count > 4:
             raise ValueError("Gra obsługuje od 2 do 4 agentów.")
         if max_rounds < 1:
@@ -63,6 +68,8 @@ class GameEngine:
         self.policy = policy or HeuristicPolicy()
         self.rng = random.Random(seed)
         self.store = store or ReplayStore()
+        self.experiment_settings = deepcopy(experiment_settings) if experiment_settings is not None else {}
+        self.agent_settings = {**load_settings()["agent"], **(agent_settings or {})}
         self.frames: list[dict[str, Any]] = []
         self.events: list[dict[str, Any]] = []
         self._turn_events: list[dict[str, Any]] = []
@@ -150,8 +157,11 @@ class GameEngine:
                 if offer.receiver_id == player.player_id
                 and offer.status == "pending"
                 and offer.expires_turn >= turn_no
-            ]
-            recent = [message for message in self.state.messages if message.receiver_id == player.player_id]
+            ] if self.state.communication_mode == "natural" else []
+            recent = [
+                message for message in self.state.messages
+                if message.receiver_id == player.player_id
+            ] if self.state.communication_mode == "natural" else []
             decision = self.policy.decide(self.state, player, decision_space_id, incoming, recent)
             self._emit(
                 "decision_made",
@@ -194,7 +204,8 @@ class GameEngine:
         if decision.source == "heuristic_fallback":
             self.state.decision_fallbacks += 1
             self._emit("model_fallback", player.player_id, {"reason": decision.fallback_reason})
-        self._resolve_offer_responses(player, decision.offer_responses, incoming, decision.source)
+        if self.state.communication_mode == "natural":
+            self._resolve_offer_responses(player, decision.offer_responses, incoming, decision.source)
         landing = SPACE_BY_ID[landing_space_id]
         if (
             decision.buy_property is True
@@ -210,7 +221,7 @@ class GameEngine:
             self._emit("property_declined", player.player_id, {"property_id": landing.space_id})
         if player.active and decision.build_action:
             self._apply_building_action(player, decision.build_action)
-        if decision.message and self.state.communication_mode != "none":
+        if decision.message:
             self._send_message(player, decision.message, decision.source, turn_no)
 
     def _apply_building_action(self, player: Player, action: dict[str, str]) -> None:
@@ -288,11 +299,12 @@ class GameEngine:
                 self._emit("offer_rejected", player.player_id, {"offer_id": offer.offer_id})
 
     def _send_message(self, player: Player, value: dict[str, Any], source: str, turn_no: int) -> None:
+        if self.state.communication_mode != "natural":
+            return
         receiver_id = str(value.get("to", ""))
         recipient = next((p for p in self.state.players if p.player_id == receiver_id and p.active), None)
         if recipient is None or recipient.player_id == player.player_id:
             return
-        act = str(value.get("act", "other")).lower()
         offer_data = value.get("offer") if isinstance(value.get("offer"), dict) else None
         offer: Offer | None = None
         if offer_data:
@@ -301,14 +313,7 @@ class GameEngine:
                 price = int(offer_data.get("price", 0))
             except (TypeError, ValueError):
                 price = 0
-            if (
-                property_id not in player.properties
-                or property_id not in PROPERTY_IDS
-                or price < 1
-                or price > 10000
-            ):
-                offer_data = None
-            else:
+            if property_id in player.properties and property_id in PROPERTY_IDS and 1 <= price <= 10000:
                 offer = Offer(
                     offer_id=uuid.uuid4().hex[:10],
                     sender_id=player.player_id,
@@ -319,35 +324,15 @@ class GameEngine:
                     expires_turn=turn_no + len(self.state.players),
                 )
                 self.state.offers.append(offer)
-        if self.state.communication_mode == "structured":
+        text = str(value.get("text", "")).strip()[:self.agent_settings["message_max_chars"]]
+        fallback_text = False
+        if not text and offer is not None:
+            text = f"Oferuję {SPACE_BY_ID[offer.property_id].name} za {offer.price}."
+            fallback_text = True
+        if not text:
             if offer is not None:
-                act = "offer"
-                text = f"OFFER|PROPERTY={offer.property_id}|PRICE={offer.price}|FROM={player.player_id}|TO={recipient.player_id}"
-            else:
-                if act not in {"request", "inform", "question", "accept", "reject", "other"}:
-                    return
-                raw_fields = value.get("fields", {})
-                if not isinstance(raw_fields, dict):
-                    raw_fields = {}
-                encoded_fields = []
-                for key, field_value in raw_fields.items():
-                    safe_key = "".join(char for char in str(key).upper() if char.isalnum() or char == "_")[:30]
-                    safe_value = str(field_value).replace("|", " ").replace("=", " ").replace("\n", " ")[:80]
-                    if safe_key:
-                        encoded_fields.append(f"{safe_key}={safe_value}")
-                suffix = "|" + "|".join(encoded_fields) if encoded_fields else ""
-                text = f"{act.upper()}|TO={recipient.player_id}{suffix}"
-            fallback_text = False
-        else:
-            text = str(value.get("text", "")).strip()[:400]
-            fallback_text = False
-            if not text and offer is not None:
-                text = f"Oferuję {SPACE_BY_ID[offer.property_id].name} za {offer.price}."
-                fallback_text = True
-            if not text:
-                if offer is not None:
-                    offer.status = "rejected"
-                return
+                offer.status = "rejected"
+            return
         message_id = uuid.uuid4().hex[:12]
         message = Message(
             message_id=message_id,
@@ -358,7 +343,6 @@ class GameEngine:
             receiver_id=recipient.player_id,
             text=text,
             mode=self.state.communication_mode,
-            act_hint=act,
             offer_id=offer.offer_id if offer else None,
             generated_by_model=source == "local_llm_one_shot",
             fallback_text=fallback_text,
@@ -505,4 +489,4 @@ class GameEngine:
         })
 
     def _save(self) -> None:
-        self.store.save(self.state.to_dict(), self.frames)
+        self.store.save(self.state.to_dict(), self.frames, experiment_settings=self.experiment_settings)

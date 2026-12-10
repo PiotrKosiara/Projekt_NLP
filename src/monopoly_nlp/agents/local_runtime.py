@@ -13,12 +13,14 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlparse
+
+from ..settings import load_settings
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 RUNTIME_ROOT = PROJECT_ROOT / "runtime" / "llama.cpp"
 RUNTIME_BIN = RUNTIME_ROOT / "bin"
-SERVER_URL = "http://127.0.0.1:11435"
 MODEL_ALIAS = "qwen3-14b"
 MODEL_ALIAS_32B = "qwen3-32b-q3"
 
@@ -41,8 +43,6 @@ class ModelSpec:
     url: str
     expected_bytes: int
     sha256: str
-    gpu_layers: int
-    context_size: int
 
 
 MODEL_SPECS = {
@@ -56,8 +56,6 @@ MODEL_SPECS = {
         ),
         expected_bytes=9_001_752_960,
         sha256="500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0",
-        gpu_layers=99,
-        context_size=4096,
     ),
     MODEL_ALIAS_32B: ModelSpec(
         alias=MODEL_ALIAS_32B,
@@ -69,21 +67,36 @@ MODEL_SPECS = {
         ),
         expected_bytes=15_971_778_208,
         sha256="e0292684341bdb66d800f77985769d46af96089645ca3a05f1c71a7cd77d030b",
-        gpu_layers=36,
-        context_size=3072,
     ),
 }
-MODEL_PATH = MODEL_SPECS[MODEL_ALIAS].path
-
-
 class LocalModelRuntime:
     """Install the selected GGUF files and run them with llama.cpp."""
 
-    def __init__(self, model_alias: str = MODEL_ALIAS) -> None:
+    def __init__(
+        self,
+        model_alias: str,
+        runtime_settings: dict | None = None,
+        endpoint: str | None = None,
+    ) -> None:
         try:
             self.spec = MODEL_SPECS[model_alias]
         except KeyError as exc:
             raise ValueError(f"Nieznany wariant modelu: {model_alias}") from exc
+        settings = load_settings()
+        config = settings["runtime"] if runtime_settings is None else runtime_settings
+        parsed = urlparse(settings["endpoint"] if endpoint is None else endpoint)
+        if parsed.scheme != "http" or parsed.hostname not in {"localhost", "127.0.0.1", "::1"} or parsed.port is None:
+            raise ValueError("Serwer modelu wymaga lokalnego adresu HTTP z numerem portu.")
+        self.server_url = parsed._replace(path="", params="", query="", fragment="").geturl().rstrip("/")
+        self.server_host = parsed.hostname
+        self.server_port = parsed.port
+        model_config = config["models"][model_alias]
+        self.gpu_layers = model_config["gpu_layers"]
+        self.context_size = model_config["context_size"]
+        self.parallel = config["parallel"]
+        self.threads = config["threads"]
+        self.reasoning = config["reasoning"]
+        self.startup_timeout_seconds = config["startup_timeout_seconds"]
         self._process: subprocess.Popen | None = None
         self._log_handle = None
 
@@ -225,11 +238,16 @@ class LocalModelRuntime:
                     raise RuntimeError("Archiwum silnika zawiera niedozwoloną ścieżkę.")
             archive.extractall(destination)
 
-    def ensure_running(self, timeout_seconds: int = 240) -> None:
+    def ensure_running(self, timeout_seconds: int | None = None) -> None:
         if not self.installed:
             raise RuntimeError(f"Najpierw pobierz lokalny model {self.spec.display_name}.")
         if self._healthy():
-            return
+            if self._process is not None and self._process.poll() is None:
+                return
+            raise RuntimeError(
+                f"Pod adresem {self.server_url} działa inny serwer modelu. "
+                "Zatrzymaj go lub wybierz wolny port w app_settings.json i uruchom aplikację ponownie."
+            )
 
         executable = self.server_executable
         assert executable is not None
@@ -239,15 +257,15 @@ class LocalModelRuntime:
             str(executable),
             "--model", str(self.model_path),
             "--alias", self.spec.alias,
-            "--host", "127.0.0.1",
-            "--port", "11435",
-            "--n-gpu-layers", str(self.spec.gpu_layers),
-            "--ctx-size", str(self.spec.context_size),
-            "--parallel", "1",
-            "--reasoning", "off",
+            "--host", self.server_host,
+            "--port", str(self.server_port),
+            "--n-gpu-layers", str(self.gpu_layers),
+            "--ctx-size", str(self.context_size),
+            "--parallel", str(self.parallel),
+            "--reasoning", self.reasoning,
         ]
-        if os.cpu_count():
-            args.extend(["--threads", str(max(2, os.cpu_count() - 2))])
+        if self.threads:
+            args.extend(["--threads", str(self.threads)])
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             self._process = subprocess.Popen(
@@ -262,22 +280,21 @@ class LocalModelRuntime:
             self._close_log()
             raise RuntimeError(f"Nie udało się uruchomić llama.cpp: {exc}") from exc
 
-        deadline = time.monotonic() + timeout_seconds
+        deadline = time.monotonic() + (self.startup_timeout_seconds if timeout_seconds is None else timeout_seconds)
         while time.monotonic() < deadline:
-            if self._healthy():
-                return
             if self._process.poll() is not None:
                 break
+            if self._healthy():
+                return
             time.sleep(1)
         self.stop()
         details = self._last_log_lines(log_path)
         reason = f"\nSzczegóły: {details}" if details else ""
         raise RuntimeError(f"Silnik lokalny nie uruchomił się w wyznaczonym czasie.{reason}")
 
-    @staticmethod
-    def _healthy() -> bool:
+    def _healthy(self) -> bool:
         try:
-            request = urllib.request.Request(SERVER_URL + "/health", method="GET")
+            request = urllib.request.Request(self.server_url + "/health", method="GET")
             with urllib.request.urlopen(request, timeout=1) as response:
                 return response.status == 200
         except (urllib.error.URLError, TimeoutError, OSError):

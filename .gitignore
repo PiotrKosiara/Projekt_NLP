@@ -20,7 +20,6 @@ Thumbs.db
 *.gguf
 
 # Dane lokalne i wygenerowane wyniki
-/runs/
 /reports/
 /app_settings.json
 

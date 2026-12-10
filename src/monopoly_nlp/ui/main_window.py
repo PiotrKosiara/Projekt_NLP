@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import queue
 import re
 import threading
@@ -12,40 +13,25 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Any, Callable
 
 from ..agents.local_client import LocalOpenAIClient
-from ..agents.local_runtime import LocalModelRuntime, MODEL_ALIAS, MODEL_ALIAS_32B, SERVER_URL
-from ..agents.policy import LocalLLMPolicy, SafeLocalPolicy, probe_local_model
+from ..agents.local_runtime import LocalModelRuntime, MODEL_ALIAS, MODEL_ALIAS_32B
+from ..agents.policy import HeuristicPolicy, LocalLLMPolicy, SafeLocalPolicy, probe_local_model
 from ..game.engine import GameEngine
-from ..nlp.alignment import analyze_lexical_alignment, export_alignment_pairs_csv
+from ..nlp.alignment import TERMS_PATH, analyze_lexical_alignment, export_alignment_pairs_csv
 from ..nlp.corpus import rows_from_run
 from ..persistence.replays import PROJECT_ROOT, ReplayStore
+from ..settings import load_settings, save_settings
 from .board_view import BoardView, PlayerTable
 
 
-CONFIG_PATH = PROJECT_ROOT / "app_settings.json"
 REPORTS_DIR = PROJECT_ROOT / "reports"
 
-MODE_LABELS = {
-    "Brak komunikacji": "none",
-    "Komunikaty strukturalne": "structured",
-    "Język naturalny": "natural",
-}
+MODE_LABELS = {"Język naturalny": "natural", "Brak komunikacji": "none"}
 MODE_NAMES = {value: key for key, value in MODE_LABELS.items()}
 MODEL_CHOICES = {
     "Qwen3 32B · ok. 16 GB · wolniejszy": MODEL_ALIAS_32B,
     "Qwen3 14B · ok. 9 GB · szybszy": MODEL_ALIAS,
 }
 MODEL_LABELS_BY_ALIAS = {alias: label for label, alias in MODEL_CHOICES.items()}
-
-
-def _read_settings() -> dict[str, Any]:
-    try:
-        return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-
-
-def _write_settings(value: dict[str, Any]) -> None:
-    CONFIG_PATH.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _event_line(event: dict[str, Any]) -> str:
@@ -133,16 +119,21 @@ class GamePanel(ttk.Frame):
         self.stop_event = threading.Event()
         self.queue: queue.Queue = queue.Queue()
         self.on_run_changed: Callable[[], None] | None = None
-        settings = _read_settings()
-        self.mode_var = tk.StringVar(value=MODE_NAMES.get(settings.get("communication_mode", "natural"), "Język naturalny"))
-        self.rounds_var = tk.StringVar(value=str(settings.get("max_rounds", 40)))
-        self.seed_var = tk.StringVar(value=str(settings.get("seed", 42)))
-        self.players_var = tk.StringVar(value=str(settings.get("player_count", 4)))
-        self.endpoint_var = tk.StringVar(value=SERVER_URL + "/v1")
-        model_alias = settings.get("model", MODEL_ALIAS)
+        settings = load_settings()
+        self.mode_var = tk.StringVar(value=MODE_NAMES[settings["communication_mode"]])
+        self.rounds_var = tk.StringVar(value=str(settings["max_rounds"]))
+        self.seed_var = tk.StringVar(value=str(settings["seed"]))
+        self.players_var = tk.StringVar(value=str(settings["player_count"]))
+        self.endpoint_var = tk.StringVar(value=settings["endpoint"])
+        model_alias = settings["model"]
+        if model_alias not in MODEL_LABELS_BY_ALIAS:
+            raise ValueError(f"Nieznany wariant modelu w app_settings.json: {model_alias}")
         self.model_choice_var = tk.StringVar(value=MODEL_LABELS_BY_ALIAS.get(model_alias, MODEL_LABELS_BY_ALIAS[MODEL_ALIAS]))
-        self.runtime = LocalModelRuntime(MODEL_CHOICES[self.model_choice_var.get()])
-        self.use_model_var = tk.BooleanVar(value=bool(settings.get("use_local_model", True)))
+        self.runtime = LocalModelRuntime(MODEL_CHOICES[self.model_choice_var.get()], settings["runtime"], settings["endpoint"])
+        self.use_model_var = tk.BooleanVar(value=settings["use_local_model"])
+        self.temperature_var = tk.StringVar(value=str(settings["generation"]["temperature"]))
+        self.max_tokens_var = tk.StringVar(value=str(settings["generation"]["max_tokens"]))
+        self.recent_messages_var = tk.StringVar(value=str(settings["agent"]["recent_message_limit"]))
         self.model_status_var = tk.StringVar(value=self._model_status_text())
         self.installing_model = False
         self.status_var = tk.StringVar(value="Gotowe · tryb demonstracyjny działa bez modelu.")
@@ -152,14 +143,17 @@ class GamePanel(ttk.Frame):
     def _build(self) -> None:
         settings = ttk.LabelFrame(self, text="Ustawienia przebiegu", padding=(10, 7))
         settings.pack(fill="x", pady=(0, 8))
-        ttk.Label(settings, text="Komunikacja").grid(row=0, column=0, sticky="w")
-        ttk.Combobox(settings, textvariable=self.mode_var, values=list(MODE_LABELS), state="readonly", width=24).grid(row=0, column=1, padx=(5, 15), sticky="w")
-        ttk.Label(settings, text="Rundy").grid(row=0, column=2, sticky="w")
-        ttk.Spinbox(settings, from_=1, to=500, textvariable=self.rounds_var, width=7).grid(row=0, column=3, padx=(5, 15), sticky="w")
-        ttk.Label(settings, text="Agenci").grid(row=0, column=4, sticky="w")
-        ttk.Spinbox(settings, from_=2, to=4, textvariable=self.players_var, width=5).grid(row=0, column=5, padx=(5, 15), sticky="w")
-        ttk.Label(settings, text="Ziarno mapy").grid(row=0, column=6, sticky="w")
-        ttk.Entry(settings, textvariable=self.seed_var, width=9).grid(row=0, column=7, padx=5, sticky="w")
+        ttk.Label(settings, text="Rundy").grid(row=0, column=0, sticky="w")
+        ttk.Spinbox(settings, from_=1, to=500, textvariable=self.rounds_var, width=7).grid(row=0, column=1, padx=(5, 15), sticky="w")
+        ttk.Label(settings, text="Agenci").grid(row=0, column=2, sticky="w")
+        ttk.Spinbox(settings, from_=2, to=4, textvariable=self.players_var, width=5).grid(row=0, column=3, padx=(5, 15), sticky="w")
+        ttk.Label(settings, text="Ziarno mapy").grid(row=0, column=4, sticky="w")
+        ttk.Entry(settings, textvariable=self.seed_var, width=9).grid(row=0, column=5, padx=5, sticky="w")
+        ttk.Label(settings, text="Komunikacja").grid(row=0, column=6, sticky="e")
+        self.mode_combo = ttk.Combobox(
+            settings, textvariable=self.mode_var, values=list(MODE_LABELS), state="readonly", width=22,
+        )
+        self.mode_combo.grid(row=0, column=7, padx=5, sticky="w")
         ttk.Checkbutton(settings, text="Użyj lokalnego modelu", variable=self.use_model_var).grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 0))
         ttk.Label(settings, text="Silnik lokalny").grid(row=1, column=2, sticky="w", pady=(8, 0))
         ttk.Entry(settings, textvariable=self.endpoint_var, width=40, state="readonly").grid(row=1, column=3, columnspan=3, padx=5, sticky="ew", pady=(8, 0))
@@ -175,6 +169,15 @@ class GamePanel(ttk.Frame):
         ttk.Label(settings, textvariable=self.model_status_var).grid(row=2, column=2, columnspan=7, sticky="w", padx=5, pady=(8, 0))
         settings.columnconfigure(3, weight=1)
         settings.columnconfigure(7, weight=1)
+
+        parameters = ttk.LabelFrame(self, text="Parametry modelu", padding=(10, 7))
+        parameters.pack(fill="x", pady=(0, 8))
+        ttk.Label(parameters, text="Temperatura").pack(side="left")
+        ttk.Entry(parameters, textvariable=self.temperature_var, width=8).pack(side="left", padx=(6, 18))
+        ttk.Label(parameters, text="Limit tokenów odpowiedzi").pack(side="left")
+        ttk.Entry(parameters, textvariable=self.max_tokens_var, width=8).pack(side="left", padx=(6, 18))
+        ttk.Label(parameters, text="Ostatnie odebrane wiadomości").pack(side="left")
+        ttk.Entry(parameters, textvariable=self.recent_messages_var, width=8).pack(side="left", padx=(6, 18))
 
         controls = ttk.Frame(self)
         controls.pack(fill="x", pady=(0, 8))
@@ -209,6 +212,27 @@ class GamePanel(ttk.Frame):
         self.log.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
 
+    def _settings_from_controls(self) -> dict[str, Any]:
+        settings = load_settings()
+        if settings["endpoint"] != self.endpoint_var.get():
+            raise ValueError("Po zmianie adresu serwera uruchom aplikację ponownie.")
+        active_runtime = settings["runtime"]
+        selected_model = active_runtime["models"][self.runtime.spec.alias]
+        if (
+            selected_model["gpu_layers"] != self.runtime.gpu_layers
+            or selected_model["context_size"] != self.runtime.context_size
+            or active_runtime["parallel"] != self.runtime.parallel
+            or active_runtime["threads"] != self.runtime.threads
+            or active_runtime["reasoning"] != self.runtime.reasoning
+            or active_runtime["startup_timeout_seconds"] != self.runtime.startup_timeout_seconds
+        ):
+            raise ValueError("Po zmianie parametrów uruchamiania modelu uruchom aplikację ponownie.")
+        settings["generation"]["temperature"] = float(self.temperature_var.get().strip().replace(",", "."))
+        settings["generation"]["max_tokens"] = int(self.max_tokens_var.get())
+        settings["agent"]["recent_message_limit"] = int(self.recent_messages_var.get())
+        settings["model"] = self.runtime.spec.alias
+        return settings
+
     def _start_game(self) -> None:
         try:
             max_rounds = int(self.rounds_var.get())
@@ -222,20 +246,24 @@ class GamePanel(ttk.Frame):
             if self.use_model_var.get() and not self.runtime.installed:
                 messagebox.showinfo("Brak modelu", "Najpierw pobierz wybrany model przyciskiem poniżej.")
                 return
-            client = LocalOpenAIClient(endpoint, self.runtime.spec.alias, timeout_seconds=240) if self.use_model_var.get() else None
-            policy = SafeLocalPolicy(LocalLLMPolicy(client) if client else None)
-        except (ValueError, KeyError) as exc:
+            settings = self._settings_from_controls()
+            settings.update({
+                "communication_mode": mode,
+                "max_rounds": max_rounds,
+                "seed": seed,
+                "player_count": player_count,
+                "endpoint": endpoint,
+                "use_local_model": self.use_model_var.get(),
+            })
+            save_settings(settings)
+            client = LocalOpenAIClient(endpoint, self.runtime.spec.alias, **settings["generation"]) if self.use_model_var.get() else None
+            policy = SafeLocalPolicy(
+                LocalLLMPolicy(client, settings["agent"]) if client else None,
+                fallback=HeuristicPolicy(settings["fallback"]),
+            )
+        except (ValueError, KeyError, OSError) as exc:
             messagebox.showerror("Nieprawidłowe ustawienia", str(exc))
             return
-        _write_settings({
-            "communication_mode": mode,
-            "max_rounds": max_rounds,
-            "seed": seed,
-            "player_count": player_count,
-            "endpoint": endpoint,
-            "model": self.runtime.spec.alias,
-            "use_local_model": self.use_model_var.get(),
-        })
         try:
             self.engine = GameEngine(
                 policy=policy,
@@ -246,10 +274,19 @@ class GamePanel(ttk.Frame):
                 store=self.store,
                 model_name=model_name,
                 local_endpoint=client.endpoint if client else "",
+                experiment_settings={
+                    "communication_mode": mode,
+                    "generation": settings["generation"],
+                    "runtime": settings["runtime"],
+                    "agent": settings["agent"],
+                    "fallback": settings["fallback"],
+                },
+                agent_settings=settings["agent"],
             )
         except Exception as exc:
             messagebox.showerror("Nie udało się rozpocząć", str(exc))
             return
+        self.mode_combo.configure(state="disabled")
         self._clear_log()
         self._show_state(self.engine.state.to_dict())
         agent_mode = f"model lokalny: {model_name}" if client else "tryb regułowy · bez generowania wiadomości"
@@ -314,6 +351,8 @@ class GamePanel(ttk.Frame):
 
     def _set_running(self, running: bool) -> None:
         self.start_button.configure(state="disabled" if running else "normal")
+        mode_locked = running or bool(self.engine and self.engine.state.status == "running")
+        self.mode_combo.configure(state="disabled" if mode_locked else "readonly")
         self.round_button.configure(state="disabled" if running else ("normal" if self.engine and self.engine.state.status == "running" else "disabled"))
         self.full_button.configure(state="disabled" if running else ("normal" if self.engine and self.engine.state.status == "running" else "disabled"))
         self.stop_button.configure(state="normal" if running else "disabled")
@@ -412,9 +451,11 @@ class GamePanel(ttk.Frame):
             messagebox.showinfo("Brak modelu", "Najpierw pobierz wybrany model przyciskiem poniżej.")
             return
         try:
-            client = LocalOpenAIClient(self.endpoint_var.get(), self.runtime.spec.alias, timeout_seconds=240)
-        except ValueError as exc:
-            messagebox.showerror("Adres lokalny", str(exc))
+            settings = self._settings_from_controls()
+            save_settings(settings)
+            client = LocalOpenAIClient(self.endpoint_var.get(), self.runtime.spec.alias, **settings["generation"])
+        except (ValueError, KeyError, OSError) as exc:
+            messagebox.showerror("Nieprawidłowe ustawienia", str(exc))
             return
         self.status_var.set("Sprawdzam połączenie wyłącznie z lokalnym serwerem…")
         self.model_combo.configure(state="disabled")
@@ -458,12 +499,19 @@ class GamePanel(ttk.Frame):
             return
         self.runtime.stop()
         alias = MODEL_CHOICES[self.model_choice_var.get()]
-        self.runtime = LocalModelRuntime(alias)
+        settings = load_settings()
+        self.runtime = LocalModelRuntime(alias, settings["runtime"], settings["endpoint"])
         self.model_status_var.set(self._model_status_text())
         self.install_button.configure(text=self._install_button_text(), state="disabled" if self.runtime.installed else "normal")
 
     def _install_model(self) -> None:
         if self.installing_model:
+            return
+        try:
+            settings = self._settings_from_controls()
+            save_settings(settings)
+        except (ValueError, KeyError, OSError) as exc:
+            messagebox.showerror("Nieprawidłowe ustawienia", str(exc))
             return
         self.installing_model = True
         self.model_combo.configure(state="disabled")
@@ -478,7 +526,7 @@ class GamePanel(ttk.Frame):
             try:
                 self.runtime.install(progress)
                 self.runtime.ensure_running()
-                reply = probe_local_model(LocalOpenAIClient(SERVER_URL + "/v1", self.runtime.spec.alias, timeout_seconds=240))
+                reply = probe_local_model(LocalOpenAIClient(self.endpoint_var.get(), self.runtime.spec.alias, **settings["generation"]))
                 self.queue.put(("install_done", True, f"Pobrano i uruchomiono {self.runtime.spec.display_name}. Test JSON:\n{reply}"))
             except Exception as exc:
                 self.queue.put(("install_done", False, str(exc)))
@@ -597,9 +645,10 @@ class ReplayPanel(ttk.Frame):
         lines = [line for line in (_event_line(event) for event in events) if line]
         self.events_box.insert("end", "\n".join(lines) if lines else "Stan początkowy")
         self.events_box.configure(state="disabled")
-        meta = self.payload.get("metadata", {})
+        metadata = self.payload.get("metadata", {})
+        communication = MODE_NAMES.get(metadata.get("communication_mode"), "nieznany tryb")
         self.status_var.set(
-            f"Runda {state.get('round', '?')} · {meta.get('communication_mode', '?')} · "
+            f"{communication} · runda {state.get('round', '?')} · "
             f"{self.frame_index + 1}/{len(frames)}"
         )
 
@@ -628,11 +677,15 @@ class AnalysisPanel(ttk.Frame):
     def __init__(self, master, store: ReplayStore):
         super().__init__(master, padding=12)
         self.store = store
+        nlp_settings = load_settings()["nlp"]
+        self.permutations_var = tk.StringVar(value=str(nlp_settings["permutations"]))
+        self.example_count_var = tk.StringVar(value=str(nlp_settings["example_count"]))
         self.run_count_var = tk.StringVar(value="")
         self.run_var = tk.StringVar(value="")
         self.path_by_label: dict[str, Path] = {}
         self.last_result: dict[str, Any] | None = None
         self.last_run_path: Path | None = None
+        self.last_analysis_id: str | None = None
 
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(0, 8))
@@ -646,6 +699,12 @@ class AnalysisPanel(ttk.Frame):
         self.export_button = ttk.Button(bar, text="Eksportuj pary CSV", command=self.export_pairs, state="disabled")
         self.export_button.pack(side="left")
         ttk.Label(bar, textvariable=self.run_count_var).pack(side="right")
+        parameters = ttk.Frame(self)
+        parameters.pack(fill="x", pady=(0, 8))
+        ttk.Label(parameters, text="Liczba przetasowań").pack(side="left")
+        ttk.Entry(parameters, textvariable=self.permutations_var, width=9).pack(side="left", padx=(6, 18))
+        ttk.Label(parameters, text="Przykłady z każdego krańca").pack(side="left")
+        ttk.Entry(parameters, textvariable=self.example_count_var, width=6).pack(side="left", padx=(6, 0))
         info = (
             "Analiza działa lokalnie i nie uruchamia modelu. Wybierz przebieg w trybie języka naturalnego. "
             "Aplikacja łączy bezpośrednie pary A→B i późniejszej odpowiedzi B→A, oblicza podobieństwo TF-IDF "
@@ -667,6 +726,7 @@ class AnalysisPanel(ttk.Frame):
         self.calculate_button.configure(state="normal" if labels else "disabled")
         self.last_result = None
         self.last_run_path = None
+        self.last_analysis_id = None
         self.export_button.configure(state="disabled")
         if not labels:
             self.run_var.set("")
@@ -678,6 +738,7 @@ class AnalysisPanel(ttk.Frame):
     def _selection_changed(self, _event=None) -> None:
         self.last_result = None
         self.last_run_path = None
+        self.last_analysis_id = None
         self.export_button.configure(state="disabled")
         label = self.run_var.get()
         if label:
@@ -689,9 +750,17 @@ class AnalysisPanel(ttk.Frame):
             self._show("Najpierw wybierz zapisany przebieg.")
             return
         try:
+            settings = load_settings()
+            settings["nlp"]["permutations"] = int(self.permutations_var.get())
+            settings["nlp"]["example_count"] = int(self.example_count_var.get())
+            save_settings(settings)
+        except (ValueError, KeyError, OSError) as exc:
+            self._show(f"Nieprawidłowe parametry analizy:\n{exc}")
+            return
+        try:
             payload = self.store.load(path)
             rows = rows_from_run(path)
-            result = analyze_lexical_alignment(rows)
+            result = analyze_lexical_alignment(rows, **settings["nlp"])
         except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
             self._show(f"Nie udało się odczytać powtórki:\n{exc}")
             return
@@ -702,10 +771,22 @@ class AnalysisPanel(ttk.Frame):
         if summary:
             REPORTS_DIR.mkdir(parents=True, exist_ok=True)
             safe_run_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", path.stem)
-            report_path = REPORTS_DIR / f"lexical_alignment_{safe_run_id}.json"
+            replay_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+            lexicon_sha256 = hashlib.sha256(TERMS_PATH.read_bytes()).hexdigest()
+            provenance = {
+                "replay_sha256": replay_sha256,
+                "lexicon_sha256": lexicon_sha256,
+                "analysis_settings": settings["nlp"],
+            }
+            analysis_id = hashlib.sha256(
+                json.dumps(provenance, sort_keys=True, ensure_ascii=False).encode("utf-8")
+            ).hexdigest()[:12]
+            self.last_analysis_id = analysis_id
+            report_path = REPORTS_DIR / f"lexical_alignment_{safe_run_id}_{analysis_id}.json"
             report = {
                 "research_question": "Czy odpowiedzi wykazują leksykalne dopasowanie do wiadomości, na które odpowiadają?",
                 "replay_metadata": payload.get("metadata", {}),
+                **provenance,
                 **result,
             }
             report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -718,7 +799,7 @@ class AnalysisPanel(ttk.Frame):
         lines = [
             "ANALIZA DOPASOWANIA LEKSYKALNEGO",
             f"Przebieg: {metadata.get('run_id', self.run_var.get())}",
-            f"Model: {metadata.get('model_name', 'niezapisany')} · tryb: {metadata.get('communication_mode', 'nieznany')}",
+            f"Model: {metadata.get('model_name', 'niezapisany')}",
             "",
         ]
         if "error" in result:
@@ -827,11 +908,11 @@ class AnalysisPanel(ttk.Frame):
         return normalized if len(normalized) <= limit else normalized[: limit - 1] + "…"
 
     def export_pairs(self) -> None:
-        if not self.last_result or not self.last_run_path:
+        if not self.last_result or not self.last_run_path or not self.last_analysis_id:
             return
         REPORTS_DIR.mkdir(parents=True, exist_ok=True)
         safe_run_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", self.last_run_path.stem)
-        path = REPORTS_DIR / f"lexical_alignment_pairs_{safe_run_id}.csv"
+        path = REPORTS_DIR / f"lexical_alignment_pairs_{safe_run_id}_{self.last_analysis_id}.csv"
         export_alignment_pairs_csv(path, self.last_result.get("pairs", []))
         self._show(self.output.get("1.0", "end-1c") + f"\n\nPary CSV zapisano w:\n{path}")
 

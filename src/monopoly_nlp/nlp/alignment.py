@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import json
 import math
 import random
 import re
@@ -13,26 +14,15 @@ from statistics import median
 from typing import Any
 
 from ..board import BOARD
+from ..settings import load_settings
 from .tokenize import tokenize
 
 
-STOPWORDS = {
-    # English
-    "a", "an", "the", "and", "or", "but", "if", "then", "than", "of", "to", "in", "on",
-    "at", "by", "for", "from", "with", "as", "is", "are", "was", "were", "be", "been",
-    "being", "do", "does", "did", "have", "has", "had", "will", "would", "can", "could",
-    "should", "it", "this", "that", "these", "those", "i", "you", "he", "she", "we", "they",
-    "me", "my", "your", "his", "her", "our", "their", "them", "there", "here",
-    # Polish. Negation words are deliberately retained because they can change an utterance's intent.
-    "a", "i", "oraz", "lub", "ale", "że", "to", "ten", "ta", "te", "tego", "tej", "tym",
-    "w", "we", "na", "do", "od", "z", "ze", "za", "pod", "nad", "przy", "dla", "o", "po",
-    "jest", "są", "był", "była", "było", "będzie", "być", "mam", "masz", "ma", "mamy", "mają",
-    "się", "ja", "ty", "on", "ona", "ono", "my", "wy", "oni", "one", "mnie", "cię", "ciebie",
-    "mój", "moja", "moje", "twój", "twoja", "twoje", "jego", "jej", "nasz", "nasza", "nasze",
-    "ich", "mi", "ci", "mu", "jej", "nam", "wam", "który", "która", "które", "jak", "czy",
-}
+TERMS_PATH = Path(__file__).resolve().parents[3] / "nlp_terms.json"
+_terms = json.loads(TERMS_PATH.read_text(encoding="utf-8"))
+STOPWORDS = set(_terms["stopwords"])
 NUMBER_TOKEN = re.compile(r"^\d+(?:[.,]\d+)?$")
-CURRENCY_TOKENS = {"usd", "dollar", "dollars", "pln", "zł", "zl", "bucks", "cash"}
+CURRENCY_TOKENS = set(_terms["currency_tokens"])
 
 
 def _is_true(value: Any) -> bool:
@@ -171,9 +161,20 @@ def _median_or_none(values: list[float]) -> float | None:
 
 def analyze_lexical_alignment(
     rows: list[dict[str, Any]],
-    permutations: int = 1000,
+    permutations: int | None = None,
+    example_count: int | None = None,
 ) -> dict[str, Any]:
     """Score real direct replies and compare them with within-responder shuffles."""
+    if permutations is None or example_count is None:
+        nlp_settings = load_settings()["nlp"]
+        if permutations is None:
+            permutations = nlp_settings["permutations"]
+        if example_count is None:
+            example_count = nlp_settings["example_count"]
+    if isinstance(permutations, bool) or not isinstance(permutations, int) or permutations < 0:
+        raise ValueError("Liczba przetasowań musi być nieujemną liczbą całkowitą.")
+    if isinstance(example_count, bool) or not isinstance(example_count, int) or example_count < 0:
+        raise ValueError("Liczba przykładów musi być nieujemną liczbą całkowitą.")
     natural_rows = [row for row in rows if _natural_message(row)]
     if not natural_rows:
         return {
@@ -223,7 +224,7 @@ def analyze_lexical_alignment(
     eligible_groups = {agent: group for agent, group in groups.items() if len(group) >= 2}
     eligible_pairs = [pair for group in eligible_groups.values() for pair in group]
 
-    iterations = max(0, int(permutations)) if eligible_groups else 0
+    iterations = permutations if eligible_groups else 0
     seed = int.from_bytes(hashlib.sha256(run_id.encode("utf-8")).digest()[:8], "big")
     rng = random.Random(seed)
     null_full: list[float] = []
@@ -312,8 +313,8 @@ def analyze_lexical_alignment(
         )
 
     ordered = sorted(pairs, key=lambda pair: (pair["similarity_masked"], pair["similarity_full"]))
-    low = ordered[: min(3, len(ordered))]
-    high = list(reversed(ordered))[: min(3, len(ordered))]
+    low = ordered[:example_count]
+    high = list(reversed(ordered))[:example_count]
     return {
         "summary": summary,
         "agents": agents,

@@ -32,12 +32,36 @@ Tryb demonstracyjny można uruchomić przez **python3 run.py** z katalogu projek
 
 ## Korzystanie z aplikacji
 
-- Wybierz liczbę agentów, limit rund, ziarno i tryb komunikacji, a następnie uruchom symulację.
-- Tryby to **brak komunikacji**, **komunikaty strukturalne** oraz **język naturalny**. W trybie bez komunikacji agenci nie tworzą także ofert.
-- Przebiegi trafiają do folderu runs/. Zakładka **Powtórki** odtwarza je bez ponownego uruchamiania modelu.
+- Wybierz liczbę agentów, limit rund, ziarno i wariant komunikacji. Dostępny jest język naturalny oraz wariant kontrolny bez komunikacji.
+- W wariancie kontrolnym agenci nie wymieniają wiadomości ani ofert. Do porównania go z językiem naturalnym włącz lokalny model; tryb demonstracyjny sam nie generuje wiadomości.
+- Tryb demonstracyjny bez modelu służy do sprawdzania mechaniki gry; jego polityka regułowa nie tworzy wiadomości do analizy NLP.
+- Repozytorium zawiera historyczne powtórki w folderze `runs/`; nowe przebiegi są zapisywane w tym samym miejscu. Zakładka **Powtórki** odtwarza zapisane przebiegi bez ponownego uruchamiania modelu.
 - Zakładka **Wyniki NLP** analizuje wybrany zapis w trybie języka naturalnego: dopasowuje bezpośrednie pary wiadomość--odpowiedź, porównuje podobieństwo TF-IDF z losowym przetasowaniem w obrębie agenta i pokazuje przykłady wraz ze statusem oferty. Raport JSON i eksport par CSV trafiają do reports/; obliczenia są lokalne i nie uruchamiają modelu.
 
-Parametry, zapisy, raporty i pobrane pliki modeli są lokalne i nie są częścią repozytorium. Model dostaje aktualny stan, oczekujące oferty i do ośmiu ostatnich wiadomości otrzymanych przez agenta. Aplikacja zapisuje wyniki w folderze projektu, więc użytkownik musi mieć prawo do zapisu w tym folderze.
+W trybie języka naturalnego model dostaje aktualny stan, oczekujące oferty i konfigurowalną liczbę ostatnich wiadomości otrzymanych przez agenta. Aplikacja zapisuje wyniki w folderze projektu, więc użytkownik musi mieć prawo do zapisu w tym folderze.
+
+## Parametry eksperymentu
+
+Wersjonowany plik `app_defaults.json` zawiera wartości początkowe parametrów. Aplikacja odczytuje dodatkowo lokalny `app_settings.json`; jego wartości mają pierwszeństwo i nie trafiają do repozytorium. Plik lokalny powstaje automatycznie po zapisaniu ustawień w aplikacji. Można go także utworzyć ręcznie jako obiekt JSON zawierający tylko zmieniane pola. Po ręcznej edycji zamknij i uruchom aplikację ponownie.
+
+- W zakładce **Symulacja** można ustawić temperaturę modelu, limit tokenów odpowiedzi i liczbę ostatnich odebranych wiadomości przekazywanych agentowi.
+- W zakładce **Wyniki NLP** można ustawić liczbę przetasowań i liczbę przykładów pokazywanych dla najniższego i najwyższego podobieństwa.
+- W `app_settings.json` można zmienić także lokalny adres `endpoint`, `generation.timeout_seconds`, `runtime.models.<alias>.context_size`, `runtime.models.<alias>.gpu_layers`, `runtime.parallel`, `runtime.threads`, `runtime.reasoning`, `runtime.startup_timeout_seconds`, `agent.message_max_chars` oraz progi polityki awaryjnej w sekcji `fallback`. Wartość `runtime.threads` równa `0` pozostawia wybór liczby wątków serwerowi. Adres musi wskazywać lokalny serwer HTTP z numerem portu.
+- Plik `nlp_terms.json` zawiera listy pomijanych słów funkcyjnych i określeń walut używane przez analizę; zmiana tych list zmienia wyniki NLP. Słów negacji celowo nie pomijamy.
+
+Przykład lokalnej zmiany ustawień modelu 32B:
+
+```json
+{
+  "runtime": {
+    "models": {
+      "qwen3-32b-q3": {"gpu_layers": 25, "context_size": 4096}
+    }
+  }
+}
+```
+
+Przy rozpoczęciu rozgrywki aplikacja zapisuje użyte parametry w metadanych powtórki. Raport NLP zapisuje parametry analizy oraz sumy kontrolne powtórki i list słów; różne konfiguracje otrzymują osobne pliki wyników. Pozwala to odtworzyć konfigurację, z której pochodzą wyniki. Zapisy, raporty i pobrane pliki modeli pozostają lokalne.
 
 ## Testy
 

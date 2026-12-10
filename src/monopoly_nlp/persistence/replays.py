@@ -20,7 +20,12 @@ class ReplayStore:
     def path_for(self, run_id: str) -> Path:
         return self.root / f"{run_id}.json"
 
-    def save(self, state: dict[str, Any], frames: list[dict[str, Any]]) -> Path:
+    def save(
+        self,
+        state: dict[str, Any],
+        frames: list[dict[str, Any]],
+        experiment_settings: dict[str, Any] | None = None,
+    ) -> Path:
         destination = self.path_for(state["run_id"])
         payload = {
             "format_version": 1,
@@ -36,6 +41,7 @@ class ReplayStore:
                 "status": state["status"],
                 "winner_id": state["winner_id"],
                 "decision_fallbacks": state["decision_fallbacks"],
+                "experiment_settings": experiment_settings or {},
             },
             "final_state": state,
             "frames": frames,

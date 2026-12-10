@@ -7,14 +7,32 @@ import urllib.error
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
+from ..settings import load_settings
+
 
 class LocalOpenAIClient:
-    def __init__(self, endpoint: str, model: str, timeout_seconds: int = 45):
+    def __init__(
+        self,
+        endpoint: str,
+        model: str,
+        timeout_seconds: int | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ):
+        generation = load_settings()["generation"]
         self.endpoint = self._normalize_endpoint(endpoint)
         self.model = model.strip()
-        self.timeout_seconds = timeout_seconds
+        self.timeout_seconds = generation["timeout_seconds"] if timeout_seconds is None else timeout_seconds
+        self.temperature = generation["temperature"] if temperature is None else temperature
+        self.max_tokens = generation["max_tokens"] if max_tokens is None else max_tokens
         if not self.model:
             raise ValueError("Wpisz nazwę lokalnego modelu.")
+        if not isinstance(self.timeout_seconds, int) or isinstance(self.timeout_seconds, bool) or self.timeout_seconds < 1:
+            raise ValueError("Limit czasu odpowiedzi modelu musi być dodatnią liczbą sekund.")
+        if not isinstance(self.temperature, (int, float)) or isinstance(self.temperature, bool) or not 0 <= self.temperature <= 2:
+            raise ValueError("Temperatura modelu musi być liczbą od 0 do 2.")
+        if not isinstance(self.max_tokens, int) or isinstance(self.max_tokens, bool) or self.max_tokens < 1:
+            raise ValueError("Limit tokenów odpowiedzi musi być dodatnią liczbą całkowitą.")
 
     @staticmethod
     def _normalize_endpoint(endpoint: str) -> str:
@@ -34,8 +52,8 @@ class LocalOpenAIClient:
         body = json.dumps(
             {
                 "model": self.model,
-                "temperature": 0.2,
-                "max_tokens": 240,
+                "temperature": self.temperature,
+                "max_tokens": self.max_tokens,
                 "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},

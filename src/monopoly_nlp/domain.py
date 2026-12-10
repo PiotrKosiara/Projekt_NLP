@@ -43,7 +43,6 @@ class Message:
     receiver_id: str
     text: str
     mode: str
-    act_hint: str = "unknown"
     offer_id: str | None = None
     generated_by_model: bool = False
     fallback_text: bool = False
@@ -59,7 +58,6 @@ class Message:
             "receiver_id": self.receiver_id,
             "text": self.text,
             "mode": self.mode,
-            "act_hint": self.act_hint,
             "offer_id": self.offer_id,
             "generated_by_model": self.generated_by_model,
             "fallback_text": self.fallback_text,
@@ -146,36 +144,3 @@ class GameState:
             "last_roll": self.last_roll,
             "decision_fallbacks": self.decision_fallbacks,
         }
-
-
-def message_from_dict(value: dict[str, Any]) -> Message:
-    return Message(
-        message_id=value["message_id"],
-        run_id=value["run_id"],
-        round_no=int(value["round"]),
-        turn_no=int(value["turn"]),
-        sender_id=value["sender_id"],
-        receiver_id=value["receiver_id"],
-        text=value["text"],
-        mode=value["mode"],
-        act_hint=value.get("act_hint", "unknown"),
-        offer_id=value.get("offer_id"),
-        generated_by_model=bool(value.get("generated_by_model", False)),
-        fallback_text=bool(value.get("fallback_text", False)),
-        context=value.get("context", {}),
-    )
-
-
-def offer_from_dict(value: dict[str, Any]) -> Offer:
-    return Offer(
-        offer_id=value["offer_id"],
-        sender_id=value["sender_id"],
-        receiver_id=value["receiver_id"],
-        property_id=value["property_id"],
-        price=int(value["price"]),
-        created_turn=int(value["created_turn"]),
-        expires_turn=int(value["expires_turn"]),
-        status=value.get("status", "pending"),
-        message_id=value.get("message_id"),
-        response_source=value.get("response_source", ""),
-    )
