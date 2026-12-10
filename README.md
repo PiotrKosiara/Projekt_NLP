@@ -35,7 +35,7 @@ Tryb demonstracyjny można uruchomić przez **python3 run.py** z katalogu projek
 - Wybierz liczbę agentów, limit rund, ziarno i tryb komunikacji, a następnie uruchom symulację.
 - Tryby to **brak komunikacji**, **komunikaty strukturalne** oraz **język naturalny**. W trybie bez komunikacji agenci nie tworzą także ofert.
 - Przebiegi trafiają do folderu runs/. Zakładka **Powtórki** odtwarza je bez ponownego uruchamiania modelu.
-- Zakładka **Wyniki NLP** umożliwia eksport korpusu oraz pliku do ręcznej anotacji do reports/. Ocena klasyfikatora wymaga ręcznie oznaczonych wiadomości z co najmniej dwóch różnych przebiegów.
+- Zakładka **Wyniki NLP** analizuje wybrany zapis w trybie języka naturalnego: dopasowuje bezpośrednie pary wiadomość--odpowiedź, porównuje podobieństwo TF-IDF z losowym przetasowaniem w obrębie agenta i pokazuje przykłady wraz ze statusem oferty. Raport JSON i eksport par CSV trafiają do reports/; obliczenia są lokalne i nie uruchamiają modelu.
 
 Parametry, zapisy, raporty i pobrane pliki modeli są lokalne i nie są częścią repozytorium. Model dostaje aktualny stan, oczekujące oferty i do ośmiu ostatnich wiadomości otrzymanych przez agenta. Aplikacja zapisuje wyniki w folderze projektu, więc użytkownik musi mieć prawo do zapisu w tym folderze.
 
@@ -51,7 +51,7 @@ W testach klienta modelu wykorzystywana jest lokalna atrapa serwera HTTP; testy 
 
 - src/monopoly_nlp/game/ — mechanika gry;
 - src/monopoly_nlp/agents/ — decyzje agentów i lokalny model;
-- src/monopoly_nlp/nlp/ — korpus, klasyfikacja, model bigramowy i statystyki;
+- src/monopoly_nlp/nlp/ — odczyt wiadomości z powtórek, tokenizacja i analiza dopasowania leksykalnego;
 - src/monopoly_nlp/persistence/ — zapis powtórek;
 - src/monopoly_nlp/ui/ — interfejs;
 - tests/ — testy aplikacji.
