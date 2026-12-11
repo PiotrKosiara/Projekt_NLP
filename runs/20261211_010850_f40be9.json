@@ -1,24 +1,59 @@
 {
   "format_version": 1,
-  "saved_at": "2026-12-10T12:18:15.408789+01:00",
+  "saved_at": "2026-12-11T01:08:50.544611+01:00",
   "metadata": {
-    "run_id": "20261210_121815_4c7157",
-    "seed": 423,
+    "run_id": "20261211_010850_f40be9",
+    "seed": 34,
     "communication_mode": "natural",
     "max_rounds": 500,
-    "started_at": "2026-12-10T11:18:15.408789+00:00",
+    "started_at": "2026-12-11T00:08:50.544611+00:00",
     "model_name": "Qwen3 32B Q3_K_M",
     "local_endpoint": "http://127.0.0.1:11435/v1/chat/completions",
     "status": "running",
     "winner_id": null,
-    "decision_fallbacks": 0
+    "decision_fallbacks": 0,
+    "experiment_settings": {
+      "communication_mode": "natural",
+      "generation": {
+        "temperature": 0.2,
+        "max_tokens": 240,
+        "timeout_seconds": 240
+      },
+      "runtime": {
+        "models": {
+          "qwen3-14b": {
+            "gpu_layers": 999,
+            "context_size": 8192
+          },
+          "qwen3-32b-q3": {
+            "gpu_layers": 750,
+            "context_size": 8192
+          }
+        },
+        "parallel": 1,
+        "threads": 0,
+        "reasoning": "off",
+        "startup_timeout_seconds": 240
+      },
+      "agent": {
+        "recent_message_limit": 16,
+        "message_max_chars": 400
+      },
+      "fallback": {
+        "buy_reserve_full_group": 130,
+        "buy_reserve_other": 90,
+        "offer_price_factor": 1.15,
+        "offer_cash_reserve": 80,
+        "build_cash_reserve": 100
+      }
+    }
   },
   "final_state": {
-    "run_id": "20261210_121815_4c7157",
-    "seed": 423,
+    "run_id": "20261211_010850_f40be9",
+    "seed": 34,
     "communication_mode": "natural",
     "max_rounds": 500,
-    "started_at": "2026-12-10T11:18:15.408789+00:00",
+    "started_at": "2026-12-11T00:08:50.544611+00:00",
     "round": 1,
     "turn_count": 0,
     "active_player_index": 0,
@@ -31,8 +66,8 @@
         "cash": 900,
         "properties": [],
         "active": true,
-        "persona_role": "Kolekcjoner",
-        "persona_trait": "Najbardziej cenisz kompletowanie grup kolorów."
+        "persona_role": "Ryzykant",
+        "persona_trait": "Chętnie podejmujesz odważne inwestycje, jeśli możliwy zysk jest duży."
       },
       {
         "player_id": "A2",
@@ -42,8 +77,8 @@
         "cash": 900,
         "properties": [],
         "active": true,
-        "persona_role": "Budowniczy",
-        "persona_trait": "Chętnie rozwijasz pełne grupy, jeśli wzrost czynszu uzasadnia koszt."
+        "persona_role": "Industrialista",
+        "persona_trait": "Zwykle szukasz dobrych okazji i twardo negocjujesz cenę."
       },
       {
         "player_id": "A3",
@@ -53,8 +88,8 @@
         "cash": 900,
         "properties": [],
         "active": true,
-        "persona_role": "Ostrożny inwestor",
-        "persona_trait": "Pilnujesz rezerwy gotówki i unikasz słabych inwestycji."
+        "persona_role": "Twardy gracz",
+        "persona_trait": "Nie akceptujesz słabych ofert i chronisz wartość swojego majątku."
       },
       {
         "player_id": "A4",
@@ -96,11 +131,11 @@
         }
       ],
       "snapshot": {
-        "run_id": "20261210_121815_4c7157",
-        "seed": 423,
+        "run_id": "20261211_010850_f40be9",
+        "seed": 34,
         "communication_mode": "natural",
         "max_rounds": 500,
-        "started_at": "2026-12-10T11:18:15.408789+00:00",
+        "started_at": "2026-12-11T00:08:50.544611+00:00",
         "round": 1,
         "turn_count": 0,
         "active_player_index": 0,
@@ -113,8 +148,8 @@
             "cash": 900,
             "properties": [],
             "active": true,
-            "persona_role": "Kolekcjoner",
-            "persona_trait": "Najbardziej cenisz kompletowanie grup kolorów."
+            "persona_role": "Ryzykant",
+            "persona_trait": "Chętnie podejmujesz odważne inwestycje, jeśli możliwy zysk jest duży."
           },
           {
             "player_id": "A2",
@@ -124,8 +159,8 @@
             "cash": 900,
             "properties": [],
             "active": true,
-            "persona_role": "Budowniczy",
-            "persona_trait": "Chętnie rozwijasz pełne grupy, jeśli wzrost czynszu uzasadnia koszt."
+            "persona_role": "Industrialista",
+            "persona_trait": "Zwykle szukasz dobrych okazji i twardo negocjujesz cenę."
           },
           {
             "player_id": "A3",
@@ -135,8 +170,8 @@
             "cash": 900,
             "properties": [],
             "active": true,
-            "persona_role": "Ostrożny inwestor",
-            "persona_trait": "Pilnujesz rezerwy gotówki i unikasz słabych inwestycji."
+            "persona_role": "Twardy gracz",
+            "persona_trait": "Nie akceptujesz słabych ofert i chronisz wartość swojego majątku."
           },
           {
             "player_id": "A4",
